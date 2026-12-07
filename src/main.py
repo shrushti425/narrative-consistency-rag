@@ -1,74 +1,54 @@
-"""
-main.py
--------
-Sanity-check + demo entrypoint for Narrative Consistency system
-Uses Pathway-backed retrieval (Track A compliant)
-"""
-
-from pathlib import Path
 import nltk
 from sentence_transformers import SentenceTransformer
 
-from pathway_store import build_index
 from run_inference import (
-    load_text,
+    DATA_DIR,
+    MODEL_NAME,
+    SIM_THRESHOLD,
+    TOP_K,
+    build_index,
     chunk_text,
     extract_claims,
-    classify_claim,
-    aggregate_verdicts,
+    load_text,
+    resolve_book_path,
+    score_claims,
 )
 
-# ---------------- SETUP ----------------
-nltk.download("punkt", quiet=True)
-model = SentenceTransformer("all-MiniLM-L6-v2")
 
-# ---------------- DEMO RUN ----------------
-if __name__ == "__main__":
+def main():
+    nltk.download("punkt", quiet=True)
+    nltk.download("punkt_tab", quiet=True)
 
-    # ---- Example input (single case demo) ----
     book_name = "The Count of Monte Cristo"
-    backstory = (
-        "Edmond Dantès was always trusted by his peers and showed fearless "
-        "leadership early in his career."
+    narrative = (
+        "Edmond Dantès was trusted by his peers and showed leadership early "
+        "in his career."
     )
 
-    print("\n📘 Book:", book_name)
-    print("🧾 Backstory:", backstory)
+    book_path = resolve_book_path(book_name)
+    chunks = chunk_text(load_text(book_path))
+    model = SentenceTransformer(MODEL_NAME)
+    index = build_index(chunks, model)
 
-    # ---- Load novel ----
-    book_path = Path(f"data/books/{book_name}.txt")
-    novel_text = load_text(book_path)
+    claims = extract_claims(narrative)
+    if not claims:
+        print("No sentence-level claims were extracted.")
+        return
 
-    # ---- Chunk + Pathway index ----
-    chunks = chunk_text(novel_text)
-    pathway_index = build_index({book_name: chunks})
+    scored = score_claims(claims, index, model)
+    print(f"Source: {book_path.name}")
+    print(f"Decision threshold: cosine similarity >= {SIM_THRESHOLD:.2f}")
 
-    # ---- Claim extraction ----
-    claims = extract_claims(backstory)
-    verdicts = []
+    for claim, score, chunk_index in scored:
+        label = "consistent" if score >= SIM_THRESHOLD else "inconsistent"
+        print(f"\nClaim: {claim}")
+        print(f"Decision: {label} (cosine similarity: {score:.3f})")
+        print("Retrieved passage:")
+        print(chunks[chunk_index].replace("\n", " ")[:500])
 
-    print("\n📜 Claims:")
-    for c in claims:
-        print(" -", c)
+    overall = all(score >= SIM_THRESHOLD for _, score, _ in scored)
+    print(f"\nNarrative label: {'consistent' if overall else 'inconsistent'}")
 
-    # ---- Evidence retrieval + reasoning ----
-    for claim in claims:
-        query_emb = model.encode(claim).tolist()
-        results = pathway_index.query(query_emb)
 
-        evidence_chunks = [r["chunk"] for r in results]
-        verdict = classify_claim(claim, evidence_chunks)
-        verdicts.append(verdict)
-
-        print(f"\nCLAIM → {claim}")
-        print("VERDICT →", verdict)
-        print("EVIDENCE:")
-        for ev in evidence_chunks[:2]:
-            print(" •", ev[:180].replace("\n", " "))
-
-    # ---- Final decision ----
-    final_label = aggregate_verdicts(verdicts)
-
-    print("\n📊 Claim Verdicts:", verdicts)
-    print("🏁 FINAL CONSISTENCY LABEL:", final_label)
-
+if __name__ == "__main__":
+    main()
