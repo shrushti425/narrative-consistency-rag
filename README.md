@@ -1,173 +1,111 @@
-# ClaimTrace: Claim-Level Narrative Consistency Verification Against Source Texts
+# ClaimTrace
 
-A retrieval-based system that checks whether a narrative is consistent with an original source text by decomposing it into individual claims and testing each claim against retrieved evidence.
+**Claim-level narrative consistency checking with source-text retrieval.**
 
----
+ClaimTrace compares a narrative with its original source text. It splits the narrative into sentence-level claims, retrieves relevant passages from the source, and applies a transparent similarity threshold to produce a consistency label. The batch pipeline writes a rationale for each narrative; the demo prints the retrieved evidence for each claim.
 
-## Table of Contents
+> **Scope:** This is a retrieval and semantic-similarity prototype, not a fact-checking or entailment model. Similarity can miss contradictions and cannot establish that a claim is true.
 
-1. [Overview](#overview)
-2. [Motivation](#motivation)
-3. [Problem Statement](#problem-statement)
-4. [Key Features](#key-features)
-5. [Method](#method)
-6. [Tech Stack](#tech-stack)
-7. [Repository Structure](#repository-structure)
-8. [Installation and Usage](#installation-and-usage)
-9. [Configuration](#configuration)
-10. [Evaluation](#evaluation)
-11. [Limitations](#limitations)
-12. [Future Work](#future-work)
+## At a glance
 
----
-
-## Overview
-
-ClaimTrace takes a long source text (for example, a book) and a narrative about it, and returns a binary verdict: consistent or inconsistent. Instead of scoring the narrative as a whole, the system splits it into sentence-level claims, retrieves the most relevant passages from the source for each claim, and scores how well each claim is supported. A narrative is labelled consistent only if every claim is supported.
-
-The repository provides two pipelines: a FAISS-based batch inference pipeline for running over a dataset, and a demonstration pipeline that prints the evidence behind each decision.
-
-## Motivation
-
-Generated and user-written narratives about long texts tend to drift from the source: characters acquire details they never had, events are reordered, and facts are added that the text does not support. Checking this by reading is slow, and scoring a whole narrative with a single similarity value hides which part is wrong.
-
-This project explores whether claim-level retrieval can make that check both automatic and interpretable, so that a verdict can be traced to a specific claim and a specific passage of the source.
-
-<!-- Add one or two sentences here on your personal reason for choosing this problem, for example the course, competition, or research question that led to it. -->
-
-## Problem Statement
-
-Given a source text and a narrative, decide whether the narrative is consistent with the source, and explain the decision.
-
-The difficulty is that a narrative can be mostly accurate and still contain one unsupported statement. A whole-document similarity score averages this away. ClaimTrace instead applies a strict rule: the verdict is determined by the weakest claim.
-
-## Key Features
-
-- **Claim-level verification:** each sentence of the narrative is evaluated independently
-- **Evidence retrieval:** top-K source passages are retrieved per claim using a FAISS index
-- **Strict decision rule:** one claim below the similarity threshold marks the whole narrative inconsistent
-- **Traceable output:** each verdict includes a rationale with the similarity score
-- **Batch inference:** processes an entire test file and writes structured results to CSV
-- **Index caching:** each source text is embedded and indexed once and reused across samples
-- **Evidence-printing demo:** a second pipeline prints the retrieved evidence for each claim
-
-## Method
-
-```
-Narrative -> claims -> embeddings -> retrieval -> similarity scoring -> verdict
-```
-
-1. **Data loading.** Source texts are read from `data/books/<book_name>.txt` and test samples from `data/test.csv`.
-2. **Chunking.** Each source text is split into overlapping chunks (default: 500 characters, 100 overlap).
-3. **Embedding and indexing.** Chunks are encoded with `all-MiniLM-L6-v2` and stored in a FAISS index using cosine similarity.
-4. **Claim extraction.** The narrative is split into sentences; each sentence is treated as one claim.
-5. **Retrieval and scoring.** For each claim, the top-K chunks are retrieved and the highest similarity score is kept as that claim's support score.
-6. **Decision rule.** If any claim's support score is below the threshold (default 0.55), the narrative is labelled 0 (inconsistent); otherwise it is labelled 1 (consistent).
-7. **Output.** Results are written to `results.csv` with a `label` column (0 or 1) and a `rationale` column containing the explanation and similarity score.
-
-### Inference Pipelines
-
-| Pipeline | File | Purpose |
-|---|---|---|
-| FAISS-based (primary) | `src/run_inference.py` | Batch inference over a dataset using similarity scoring only |
-| Pathway-based (demo) | `src/main.py` | Retrieval with a claim classification step (`classify_claim`) and printed evidence for interpretability |
-
-## Tech Stack
-
-| Component | Tool |
+| | |
 |---|---|
-| Language | Python |
-| Embeddings | Sentence Transformers (`all-MiniLM-L6-v2`) |
-| Vector search | FAISS |
-| Retrieval index (demo pipeline) | Pathway |
-| Data handling | CSV input and output |
+| **Language and libraries** | Python, Sentence Transformers, FAISS, NLTK, pandas, NumPy |
+| **Embedding model** | `sentence-transformers/all-MiniLM-L6-v2` |
+| **Source collection** | 2 public-domain novels included under `data/books/` |
+| **Labeled examples** | 80 rows in `data/train.csv` (51 `consistent`, 29 `contradict`) |
+| **Inference examples** | 60 rows in `data/test.csv`, covering both novels |
+| **Saved output snapshot** | `results.csv` contains 60 predictions: 51 predicted inconsistent (`0`) and 9 predicted consistent (`1`) |
+| **Evaluation status** | Accuracy, precision, recall, and F1 are not reported: the test file has no reference labels, and the current code does not evaluate the labeled training file. |
 
-## Repository Structure
+The saved output counts describe one committed inference run. They are predictions, not evidence of model quality, and may change when the model or runtime changes.
 
-```
+## How it works
+
+1. **Load the inputs.** Each row in `data/test.csv` identifies a source book and a narrative in its `content` column.
+2. **Resolve the source file.** The book name is matched to a text file in `data/books/` (case-insensitively).
+3. **Chunk the source.** Text is split into 500-character chunks with 100 characters of overlap.
+4. **Build a vector index.** `all-MiniLM-L6-v2` embeds the chunks. Embeddings are normalized and stored in a FAISS inner-product index, so scores correspond to cosine similarity.
+5. **Split the narrative into claims.** NLTK sentence tokenization treats each sentence as one claim.
+6. **Retrieve and score evidence.** The top five source chunks are retrieved for each claim. The highest similarity score is used as that claim's support score.
+7. **Assign the narrative label.** If any claim's score is below `0.55`, the narrative is labeled `0` (inconsistent); otherwise it is labeled `1` (consistent).
+8. **Write results.** Batch inference preserves the input columns and adds `label` and `rationale` to `results.csv`.
+
+The threshold is a heuristic configuration value; it has not been calibrated against a labeled validation set. A high similarity score means that a semantically similar passage was retrieved. It does not prove that the passage supports every detail in the claim.
+
+## Repository layout
+
+```text
 .
 ├── data/
-│   ├── books/<book_name>.txt   # Source texts
-│   └── test.csv                # Narratives to evaluate
+│   ├── books/                  # Source novels used by inference
+│   ├── train.csv               # 80 labeled examples; not used by current inference
+│   └── test.csv                # 60 unlabeled narratives for inference
 ├── src/
-│   ├── main.py                 # Demo pipeline with claim reasoning and evidence output
-│   ├── run_inference.py        # Batch inference pipeline (FAISS)
-│   ├── pathway_store.py        # Retrieval index builder (Pathway variant)
-│   └── config.py               # Configuration
-└── results.csv                 # Output, generated by run_inference.py
+│   ├── main.py                 # Single-example evidence demo
+│   └── run_inference.py        # FAISS-based batch inference
+├── requirements.txt            # Runtime dependencies
+└── results.csv                 # Committed output snapshot; regenerated by batch inference
 ```
 
-## Installation and Usage
+## Setup
+
+Use Python 3.10 or newer in a virtual environment:
 
 ```bash
-git clone https://github.com/shrushti425/<repo-name>.git
-cd <repo-name>
+git clone https://github.com/shrushti425/narrative-consistency-rag.git
+cd narrative-consistency-rag
 
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Place source texts in `data/books/` and the evaluation file at `data/test.csv`, then run:
+The first run downloads the sentence-transformer model and NLTK tokenizer data. Internet access is required for those downloads.
+
+## Run
+
+Run batch inference over `data/test.csv`:
 
 ```bash
-# Batch inference; writes results.csv
 python src/run_inference.py
+```
 
-# Demo with evidence for each claim
+This writes `results.csv` in the repository root. Each row contains the original input fields, a binary `label`, and a short `rationale` with the minimum claim similarity score.
+
+Run the single-example evidence demo:
+
+```bash
 python src/main.py
 ```
 
-## Configuration
+The demo uses *The Count of Monte Cristo* and prints each claim, its label, the lowest-scoring retrieved support passage, and the final narrative label.
 
-Retrieval and decision parameters are set at the top of `src/run_inference.py`:
+## Data and labels
 
-```python
-TOP_K = 5            # passages retrieved per claim
-SIM_THRESHOLD = 0.55 # minimum support score for a claim to count as supported
-```
+The repository contains two UTF-8 source texts: *The Count of Monte Cristo* and *In Search of the Castaways*. The CSV files include narrative text associated with characters from those books.
 
-Chunk size (500) and overlap (100) are also defined in the same pipeline.
+- `data/train.csv` has 80 rows with the source labels `consistent` and `contradict`. The current inference script does not train on or evaluate against these labels.
+- `data/test.csv` has 60 rows and no gold-label column. It is used for inference only.
+- The inference output uses numeric labels: `1` means the similarity rule marked every sentence as supported; `0` means at least one sentence fell below the threshold. These outputs are not verified ground truth.
 
-## Evaluation
-
-### Methodology
-
-| Item | Description |
-|---|---|
-| Dataset | `<number>` labelled narratives over `<number>` source texts |
-| Metrics | Accuracy, precision, recall, and F1 for the inconsistent class |
-| Baseline | Whole-narrative similarity score with the same embedding model and threshold |
-| Sensitivity | Effect of `SIM_THRESHOLD`, `TOP_K`, and chunk size on F1 |
-
-### Results
-
-| Method | Accuracy | Precision | Recall | F1 |
-|---|---|---|---|---|
-| Whole-narrative similarity (baseline) | `<measured>` | `<measured>` | `<measured>` | `<measured>` |
-| ClaimTrace (claim-level, min-score rule) | `<measured>` | `<measured>` | `<measured>` | `<measured>` |
-
-| SIM_THRESHOLD | 0.45 | 0.50 | 0.55 | 0.60 | 0.65 |
-|---|---|---|---|---|---|
-| F1 | `<measured>` | `<measured>` | `<measured>` | `<measured>` | `<measured>` |
+The two CSV files appear to contain synthetic narrative examples. Their labels and origin should be independently reviewed before using them for a formal benchmark or drawing general conclusions.
 
 ## Limitations
 
-- **Similarity is not entailment.** A claim can be semantically close to a passage and still contradict it. The primary pipeline has no contradiction detection, so negated or altered facts may pass.
-- **Sentence-level claims.** Splitting on sentences can separate a claim from the context it depends on, such as pronouns, and can bundle several facts into one claim.
-- **Top score only.** Only the highest-scoring retrieved passage is used; supporting evidence spread across several passages is not combined.
-- **Fixed threshold.** One global threshold is used and has not been calibrated per source text.
-- **Limited reasoning in batch mode.** The reasoning step (`classify_claim`) is available only in the demo pipeline.
+- **Similarity is not entailment.** A retrieved passage may be topically similar while contradicting the claim. The pipeline has no natural-language-inference model or explicit contradiction detector.
+- **Sentence splitting is approximate.** Pronouns, context across sentences, and multiple facts in one sentence can make claims difficult to score independently.
+- **Only the best passage counts.** Evidence spread across several chunks is not combined.
+- **The decision rule is strict and threshold-dependent.** A single low score marks the whole narrative inconsistent; the fixed threshold has not been validated.
+- **The rationale is limited.** Batch output records a minimum score and a short explanation, not the retrieved passages. Use the demo to inspect evidence for one example.
+- **No held-out evaluation is available.** The test CSV has no reference labels. The saved prediction distribution must not be presented as accuracy or another performance metric.
+- **Scope is narrow.** The repository contains two novels and a small set of narrative examples; results do not establish performance on other books, writing styles, or real-world fact-checking tasks.
 
-## Future Work
+## Future work
 
-- Add a natural language inference model to detect contradiction as well as support
-- Extract claims with a resolver that handles pronouns and compound sentences
-- Aggregate evidence across several retrieved passages
-- Calibrate the threshold on a validation set
-- Report the evaluation above with an error analysis of failure cases
-
-## ✨ Author
-
-Shrushti  
-https://github.com/shrushti425
+- Evaluate on a held-out, human-reviewed labeled set and report class-wise precision, recall, F1, and confusion matrix.
+- Tune the similarity threshold on a separate validation set and keep the test set untouched.
+- Add contradiction-aware entailment scoring and evidence aggregation across passages.
+- Improve claim extraction to retain context and split compound statements.
+- Record model and dependency versions for reproducible output snapshots.
